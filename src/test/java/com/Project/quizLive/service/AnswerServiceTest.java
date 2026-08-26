@@ -16,6 +16,7 @@ import com.Project.quizLive.entity.User;
 import com.Project.quizLive.exception.InvalidAnswerException;
 import com.Project.quizLive.repository.ClassroomStudentRepository;
 import com.Project.quizLive.repository.StudentAnswerRepository;
+import jakarta.persistence.EntityManager;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
@@ -47,6 +48,9 @@ class AnswerServiceTest {
     @Mock
     private SimpMessagingTemplate messagingTemplate;
 
+    @Mock
+    private EntityManager entityManager;
+
     private AnswerService answerService;
 
     @BeforeEach
@@ -57,7 +61,8 @@ class AnswerServiceTest {
             studentAnswerRepository,
             classroomStudentRepository,
             leaderboardService,
-            messagingTemplate
+            messagingTemplate,
+            entityManager
         );
     }
 

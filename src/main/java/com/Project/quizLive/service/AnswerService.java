@@ -17,6 +17,7 @@ import com.Project.quizLive.exception.InvalidAnswerException;
 import com.Project.quizLive.exception.InvalidQuizStateException;
 import com.Project.quizLive.repository.ClassroomStudentRepository;
 import com.Project.quizLive.repository.StudentAnswerRepository;
+import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -41,6 +42,7 @@ public class AnswerService {
     private final ClassroomStudentRepository classroomStudentRepository;
     private final LeaderboardService leaderboardService;
     private final SimpMessagingTemplate messagingTemplate;
+    private final EntityManager entityManager;
 
     @Transactional
     public AnswerResponse submit(UUID sessionId, AnswerRequest request) {
@@ -110,6 +112,7 @@ public class AnswerService {
         classroomStudentRepository
             .findByClassroomAndStudent(session.getQuiz().getClassroom(), student)
             .orElseThrow(() -> new InvalidQuizStateException("Student is not allowed in this session"));
+        entityManager.clear();
         return resultForStudent(session, student);
     }
 
