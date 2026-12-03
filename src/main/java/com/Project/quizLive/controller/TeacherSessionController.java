@@ -1,14 +1,17 @@
 package com.Project.quizLive.controller;
 
+import com.Project.quizLive.dto.CurrentQuestionResponse;
 import com.Project.quizLive.dto.QuizSessionResponse;
 import com.Project.quizLive.dto.TeacherSessionResultsResponse;
 import com.Project.quizLive.service.AnswerService;
 import com.Project.quizLive.service.QuizSessionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -29,6 +32,27 @@ public class TeacherSessionController {
     @Operation(summary = "Create quiz session")
     public QuizSessionResponse createSession(@PathVariable UUID quizId) {
         return quizSessionService.createSession(quizId);
+    }
+
+    @GetMapping("/api/teacher/quizzes/{quizId}/sessions")
+    @Operation(summary = "List sessions of a quiz")
+    public List<QuizSessionResponse> quizSessions(@PathVariable UUID quizId) {
+        return quizSessionService.quizSessions(quizId);
+    }
+
+    @GetMapping("/api/teacher/sessions/{sessionId}")
+    @Operation(summary = "Get session")
+    public QuizSessionResponse session(@PathVariable UUID sessionId) {
+        return quizSessionService.teacherSession(sessionId);
+    }
+
+    @GetMapping("/api/teacher/sessions/{sessionId}/current-question")
+    @Operation(summary = "Current question of a live or paused session (204 when none)")
+    public ResponseEntity<CurrentQuestionResponse> currentQuestion(@PathVariable UUID sessionId) {
+        return quizSessionService
+            .teacherCurrentQuestion(sessionId)
+            .map(ResponseEntity::ok)
+            .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
     @PostMapping("/api/teacher/sessions/{sessionId}/start")

@@ -3,8 +3,10 @@ package com.Project.quizLive.integration;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.within;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -202,6 +204,53 @@ class ReviewFixesIntegrationTest {
             .andExpect(jsonPath("$.score").value(10))
             .andExpect(jsonPath("$.rank").value(1))
             .andExpect(jsonPath("$.correctAnswers").value(1));
+    }
+
+    // ---- endpoints used by the frontend ----
+
+    @Test
+    void teacherCanReloadSessionAndBothRolesCanFetchCurrentQuestion() throws Exception {
+        Fixture f = fixture();
+        call(get("/api/teacher/sessions/" + f.sessionId), f.teacherToken)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.joinCode").value(f.joinCode));
+        call(get("/api/teacher/quizzes/" + f.quizId + "/sessions"), f.teacherToken)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].id").value(f.sessionId));
+        call(get("/api/teacher/sessions/" + f.sessionId + "/current-question"), f.teacherToken).andExpect(status().isNoContent());
+
+        call(post("/api/teacher/sessions/" + f.sessionId + "/start"), f.teacherToken).andExpect(status().isOk());
+        call(get("/api/teacher/sessions/" + f.sessionId + "/current-question"), f.teacherToken)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.questionNumber").value(1))
+            .andExpect(jsonPath("$.options.A").value("a"))
+            .andExpect(jsonPath("$.timeLimitSeconds").value(20))
+            .andExpect(jsonPath("$.selectedOption").doesNotExist());
+
+        call(get("/api/student/sessions/" + f.sessionId + "/current-question"), f.studentToken)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.selectedOption").doesNotExist());
+        json(post("/api/student/sessions/" + f.sessionId + "/answers"), f.studentToken,
+            "{\"questionId\":\"" + f.questionId + "\",\"selectedOption\":\"B\"}").andExpect(status().isOk());
+        call(get("/api/student/sessions/" + f.sessionId + "/current-question"), f.studentToken)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.selectedOption").value("B"));
+
+        call(post("/api/teacher/sessions/" + f.sessionId + "/pause"), f.teacherToken).andExpect(status().isOk());
+        call(get("/api/student/sessions/" + f.sessionId + "/current-question"), f.studentToken)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.status").value("PAUSED"));
+    }
+
+    @Test
+    void corsShouldAllowLocalNetworkFrontendsOnly() throws Exception {
+        mockMvc
+            .perform(options("/api/auth/login").header("Origin", "http://192.168.1.48:5173").header("Access-Control-Request-Method", "POST"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Access-Control-Allow-Origin", "http://192.168.1.48:5173"));
+        mockMvc
+            .perform(options("/api/auth/login").header("Origin", "https://evil.example.com").header("Access-Control-Request-Method", "POST"))
+            .andExpect(status().isForbidden());
     }
 
     // ---- helpers ----

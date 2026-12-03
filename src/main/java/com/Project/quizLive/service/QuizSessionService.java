@@ -1,5 +1,6 @@
 package com.Project.quizLive.service;
 
+import com.Project.quizLive.dto.CurrentQuestionResponse;
 import com.Project.quizLive.dto.JoinSessionRequest;
 import com.Project.quizLive.dto.QuestionEndedEvent;
 import com.Project.quizLive.dto.QuestionStartedEvent;
@@ -9,6 +10,7 @@ import com.Project.quizLive.dto.QuizStartedEvent;
 import com.Project.quizLive.dto.SessionTimerEvent;
 import com.Project.quizLive.dto.StudentJoinedEvent;
 import com.Project.quizLive.entity.Classroom;
+import com.Project.quizLive.entity.Option;
 import com.Project.quizLive.entity.Question;
 import com.Project.quizLive.entity.Quiz;
 import com.Project.quizLive.entity.QuizSession;
@@ -16,6 +18,7 @@ import com.Project.quizLive.entity.QuizStatus;
 import com.Project.quizLive.entity.Role;
 import com.Project.quizLive.entity.SessionParticipant;
 import com.Project.quizLive.entity.SessionStatus;
+import com.Project.quizLive.entity.StudentAnswer;
 import com.Project.quizLive.entity.User;
 import com.Project.quizLive.exception.InvalidQuizStateException;
 import com.Project.quizLive.exception.QuizNotFoundException;
@@ -25,9 +28,12 @@ import com.Project.quizLive.repository.QuizQuestionRepository;
 import com.Project.quizLive.repository.QuizRepository;
 import com.Project.quizLive.repository.QuizSessionRepository;
 import com.Project.quizLive.repository.SessionParticipantRepository;
+import com.Project.quizLive.repository.StudentAnswerRepository;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -49,6 +55,7 @@ public class QuizSessionService {
     private final QuizSessionRepository quizSessionRepository;
     private final ClassroomStudentRepository classroomStudentRepository;
     private final SessionParticipantRepository sessionParticipantRepository;
+    private final StudentAnswerRepository studentAnswerRepository;
     private final CurrentUserService currentUserService;
     private final LeaderboardService leaderboardService;
     private final SessionEventPublisher eventPublisher;
@@ -203,6 +210,68 @@ public class QuizSessionService {
         return toResponse(session);
     }
 
+    public QuizSessionResponse teacherSession(UUID sessionId) {
+        return toResponse(ownedSession(sessionId));
+    }
+
+    /** All sessions of one of the teacher's quizzes, running ones first, then newest first. */
+    public List<QuizSessionResponse> quizSessions(UUID quizId) {
+        User teacher = currentUserService.currentUser(Role.TEACHER);
+        Quiz quiz = quizRepository
+            .findByIdAndTeacher(quizId, teacher)
+            .orElseThrow(() -> new QuizNotFoundException("Quiz not found"));
+        return quizSessionRepository
+            .findByQuiz(quiz)
+            .stream()
+            .sorted(
+                Comparator
+                    .comparing((QuizSession s) -> s.getStatus() == SessionStatus.COMPLETED)
+                    .thenComparing(QuizSession::getStartedAt, Comparator.nullsFirst(Comparator.reverseOrder()))
+            )
+            .map(this::toResponse)
+            .toList();
+    }
+
+    public Optional<CurrentQuestionResponse> teacherCurrentQuestion(UUID sessionId) {
+        return currentQuestion(ownedSession(sessionId), null);
+    }
+
+    public Optional<CurrentQuestionResponse> studentCurrentQuestion(UUID sessionId) {
+        User student = currentUserService.currentUser(Role.STUDENT);
+        QuizSession session = getById(sessionId);
+        classroomStudentRepository
+            .findByClassroomAndStudent(session.getQuiz().getClassroom(), student)
+            .orElseThrow(() -> new InvalidQuizStateException("Student is not enrolled in the session classroom"));
+        return currentQuestion(session, student);
+    }
+
+    private Optional<CurrentQuestionResponse> currentQuestion(QuizSession session, User student) {
+        if (session.getStatus() != SessionStatus.LIVE && session.getStatus() != SessionStatus.PAUSED) {
+            return Optional.empty();
+        }
+        Question question = getCurrentQuestion(session);
+        Option selected = student == null
+            ? null
+            : studentAnswerRepository
+                .findBySessionAndStudentAndQuestion(session, student, question)
+                .map(StudentAnswer::getSelectedOption)
+                .orElse(null);
+        return Optional.of(
+            new CurrentQuestionResponse(
+                session.getId(),
+                session.getStatus(),
+                session.getCurrentQuestionIndex() + 1,
+                questionCount(session),
+                question.getId(),
+                question.getText(),
+                options(question),
+                session.getQuiz().getTimePerQuestion(),
+                remainingMs(session),
+                selected
+            )
+        );
+    }
+
     public QuizSession getById(UUID sessionId) {
         return quizSessionRepository.findById(sessionId).orElseThrow(() -> new QuizSessionNotFoundException("Session not found"));
     }
@@ -261,11 +330,6 @@ public class QuizSessionService {
 
     private void publishQuestionStarted(QuizSession session) {
         Question question = getCurrentQuestion(session);
-        Map<String, String> options = new LinkedHashMap<>();
-        options.put("A", question.getOptionA());
-        options.put("B", question.getOptionB());
-        options.put("C", question.getOptionC());
-        options.put("D", question.getOptionD());
         QuestionStartedEvent event = new QuestionStartedEvent(
             "QUESTION_STARTED",
             session.getId(),
@@ -273,11 +337,30 @@ public class QuizSessionService {
             questionCount(session),
             question.getId(),
             question.getText(),
-            options,
+            options(question),
             session.getCurrentQuestionStartedAt(),
-            currentDeadline(session)
+            currentDeadline(session),
+            session.getQuiz().getTimePerQuestion(),
+            remainingMs(session)
         );
         publish(session, "/questions", event);
+    }
+
+    private static Map<String, String> options(Question question) {
+        Map<String, String> options = new LinkedHashMap<>();
+        options.put("A", question.getOptionA());
+        options.put("B", question.getOptionB());
+        options.put("C", question.getOptionC());
+        options.put("D", question.getOptionD());
+        return options;
+    }
+
+    /** Time left on the current question: frozen while paused, counting down while live. */
+    private long remainingMs(QuizSession session) {
+        if (session.getStatus() == SessionStatus.PAUSED && session.getPausedRemainingMs() != null) {
+            return session.getPausedRemainingMs();
+        }
+        return Math.max(0, Duration.between(LocalDateTime.now(), currentDeadline(session)).toMillis());
     }
 
     private void publish(QuizSession session, String suffix, Object payload) {

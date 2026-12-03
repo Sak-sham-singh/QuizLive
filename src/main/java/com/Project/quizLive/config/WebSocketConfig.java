@@ -18,7 +18,7 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
     private final StompAuthChannelInterceptor stompAuthChannelInterceptor;
 
     /** Comma-separated origin patterns allowed to open the socket, e.g. https://quizlive.example.com */
-    @Value("${app.websocket.allowed-origins:http://localhost:*}")
+    @Value("${app.allowed-origins:" + SecurityConfig.DEV_ORIGINS + "}")
     private String[] allowedOrigins;
 
     @Override

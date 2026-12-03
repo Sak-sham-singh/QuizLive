@@ -2,6 +2,7 @@ package com.Project.quizLive.controller;
 
 import com.Project.quizLive.dto.AnswerRequest;
 import com.Project.quizLive.dto.AnswerResponse;
+import com.Project.quizLive.dto.CurrentQuestionResponse;
 import com.Project.quizLive.dto.JoinSessionRequest;
 import com.Project.quizLive.dto.QuizResultResponse;
 import com.Project.quizLive.dto.QuizSessionResponse;
@@ -12,6 +13,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -38,6 +40,15 @@ public class StudentSessionController {
     @Operation(summary = "Get session details for student")
     public QuizSessionResponse session(@PathVariable UUID sessionId) {
         return quizSessionService.studentSession(sessionId);
+    }
+
+    @GetMapping("/{sessionId}/current-question")
+    @Operation(summary = "Current question, with the student's answer if given (204 when none)")
+    public ResponseEntity<CurrentQuestionResponse> currentQuestion(@PathVariable UUID sessionId) {
+        return quizSessionService
+            .studentCurrentQuestion(sessionId)
+            .map(ResponseEntity::ok)
+            .orElseGet(() -> ResponseEntity.noContent().build());
     }
 
     @PostMapping("/{sessionId}/answers")
