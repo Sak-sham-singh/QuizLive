@@ -1,0 +1,88 @@
+@import "tailwindcss";
+@import "@fontsource/bungee";
+@import "@fontsource-variable/outfit";
+
+@theme {
+  --font-display: "Bungee", "Outfit Variable", system-ui, sans-serif;
+  --font-sans: "Outfit Variable", system-ui, -apple-system, sans-serif;
+
+  /* Stage: deep midnight blues behind everything */
+  --color-night-950: #07061a;
+  --color-night-900: #0d0b26;
+  --color-night-800: #16133a;
+  --color-night-700: #221e52;
+  --color-night-600: #332d70;
+  --color-night-500: #4b4494;
+  --color-night-400: #8b85c9;
+  --color-night-300: #b1acdf;
+  --color-night-200: #d8d5f5;
+  --color-night-100: #efedff;
+
+  /* Show colors */
+  --color-gold: #ffc53d;
+  --color-gold-deep: #f5a20b;
+  --color-pink: #ff4f8b;
+  --color-cyan: #2de2e6;
+  --color-violet: #8b5cf6;
+  --color-lime: #a3e635;
+  --color-ruby: #ff5d5d;
+
+  --animate-pop: pop 0.35s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+  --animate-rise: rise 0.5s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+  --animate-glow: glow 1.6s ease-in-out infinite;
+
+  @keyframes pop {
+    from { transform: scale(0.85); opacity: 0; }
+    to { transform: scale(1); opacity: 1; }
+  }
+  @keyframes rise {
+    from { transform: translateY(16px); opacity: 0; }
+    to { transform: translateY(0); opacity: 1; }
+  }
+  @keyframes glow {
+    0%, 100% { box-shadow: 0 0 0 0 rgb(255 197 61 / 0.55); }
+    50% { box-shadow: 0 0 0 12px rgb(255 197 61 / 0); }
+  }
+}
+
+@layer base {
+  html { color-scheme: dark; -webkit-tap-highlight-color: transparent; }
+  body {
+    @apply min-h-dvh font-sans text-night-200 antialiased;
+    background:
+      radial-gradient(ellipse 60% 45% at 15% -5%, rgb(139 92 246 / 0.32), transparent 60%),
+      radial-gradient(ellipse 50% 40% at 90% -5%, rgb(255 79 139 / 0.22), transparent 60%),
+      radial-gradient(ellipse 70% 50% at 50% 110%, rgb(45 226 230 / 0.10), transparent 60%),
+      var(--color-night-950);
+    background-attachment: fixed;
+  }
+  ::selection { background: var(--color-gold); color: var(--color-night-950); }
+  :focus-visible { outline: 3px solid var(--color-gold); outline-offset: 2px; border-radius: 0.5rem; }
+}
+
+/* Chasing marquee bulbs around a stage frame. */
+.bulbs {
+  position: absolute;
+  inset: -12px;
+  border-radius: 2rem;
+  padding: 9px;
+  pointer-events: none;
+  background-image: radial-gradient(circle at center, #ffe08a 0 2.5px, rgb(255 197 61 / 0.35) 3.5px, transparent 6px);
+  background-size: 20px 20px;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: bulbs 1.1s steps(2) infinite;
+}
+@keyframes bulbs { 50% { background-position: 10px 0; } }
+
+/* Soft stage spotlight, used behind big moments. */
+.spotlight {
+  background: radial-gradient(ellipse 55% 60% at 50% 0%, rgb(255 197 61 / 0.18), transparent 70%);
+}
+
+.text-shadow-pop { text-shadow: 0 3px 0 rgb(0 0 0 / 0.35); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+}
