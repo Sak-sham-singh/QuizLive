@@ -35,3 +35,6 @@ src/main/resources/application.properties
 
 ### macOS ###
 .DS_Store
+
+### Frontend build copied in for a local production run ###
+src/main/resources/static/

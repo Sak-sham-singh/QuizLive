@@ -81,6 +81,9 @@ To try teacher and student side by side in one browser, open one at `http://loca
 
 ## Production build
 
+To put the site online, see [DEPLOY.md](../DEPLOY.md): the Docker image builds this app and serves it from the
+backend on Railway, so nothing below is needed there.
+
 ```bash
 npm run build   # outputs dist/
 ```

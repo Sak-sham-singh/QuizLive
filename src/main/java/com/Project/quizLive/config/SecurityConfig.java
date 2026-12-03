@@ -58,8 +58,11 @@ public class SecurityConfig {
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .requestMatchers("/api/teacher/**").hasRole("TEACHER")
                 .requestMatchers("/api/student/**").hasRole("STUDENT")
-                .anyRequest()
+                .requestMatchers("/api/**")
                 .authenticated()
+                // Everything else is the website itself (HTML, scripts, images): public.
+                .anyRequest()
+                .permitAll()
             )
             .authenticationProvider(authenticationProvider())
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
