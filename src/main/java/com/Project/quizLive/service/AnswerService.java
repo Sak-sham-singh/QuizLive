@@ -2,8 +2,6 @@ package com.Project.quizLive.service;
 
 import com.Project.quizLive.dto.AnswerRequest;
 import com.Project.quizLive.dto.AnswerResponse;
-import com.Project.quizLive.dto.LeaderboardEntryResponse;
-import com.Project.quizLive.dto.LeaderboardResponse;
 import com.Project.quizLive.dto.LeaderboardUpdatedEvent;
 import com.Project.quizLive.dto.QuizResultResponse;
 import com.Project.quizLive.dto.TeacherSessionResultsResponse;
@@ -17,32 +15,26 @@ import com.Project.quizLive.exception.InvalidAnswerException;
 import com.Project.quizLive.exception.InvalidQuizStateException;
 import com.Project.quizLive.repository.ClassroomStudentRepository;
 import com.Project.quizLive.repository.StudentAnswerRepository;
-import jakarta.persistence.EntityManager;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class AnswerService {
 
-    private static final int CORRECT_POINTS = 10;
     private final CurrentUserService currentUserService;
     private final QuizSessionService quizSessionService;
     private final StudentAnswerRepository studentAnswerRepository;
     private final ClassroomStudentRepository classroomStudentRepository;
     private final LeaderboardService leaderboardService;
-    private final SimpMessagingTemplate messagingTemplate;
-    private final EntityManager entityManager;
+    private final SessionEventPublisher eventPublisher;
 
     @Transactional
     public AnswerResponse submit(UUID sessionId, AnswerRequest request) {
@@ -75,7 +67,8 @@ public class AnswerService {
         long responseTime = Duration.between(startedAt, now).toMillis();
 
         try {
-            StudentAnswer answer = studentAnswerRepository.save(
+            quizSessionService.ensureParticipant(session, student);
+            StudentAnswer answer = studentAnswerRepository.saveAndFlush(
                 StudentAnswer
                     .builder()
                     .session(session)
@@ -86,10 +79,11 @@ public class AnswerService {
                     .responseTime(responseTime)
                     .build()
             );
-            LeaderboardResponse leaderboard = leaderboardService.buildLeaderboard(session);
-            messagingTemplate.convertAndSend(
-                "/topic/sessions/" + sessionId + "/leaderboard",
-                new LeaderboardUpdatedEvent("LEADERBOARD_UPDATED", leaderboard)
+            // Sent only after this transaction commits (see SessionEventPublisher).
+            eventPublisher.publish(
+                sessionId,
+                "/leaderboard",
+                new LeaderboardUpdatedEvent("LEADERBOARD_UPDATED", leaderboardService.buildLeaderboard(session))
             );
             return new AnswerResponse(
                 answer.getId(),
@@ -105,23 +99,32 @@ public class AnswerService {
         }
     }
 
-    @Transactional(readOnly = true)
     public QuizResultResponse studentResult(UUID sessionId) {
         User student = currentUserService.currentUser(Role.STUDENT);
         QuizSession session = quizSessionService.getById(sessionId);
         classroomStudentRepository
             .findByClassroomAndStudent(session.getQuiz().getClassroom(), student)
             .orElseThrow(() -> new InvalidQuizStateException("Student is not allowed in this session"));
-        entityManager.clear();
-        return resultForStudent(session, student);
+        int totalQuestions = quizSessionService.questionCount(session);
+        return leaderboardService
+            .standings(session)
+            .stream()
+            .filter(s -> s.studentId().equals(student.getId()))
+            .findFirst()
+            .map(s -> toResult(session, s, totalQuestions))
+            // Never joined or answered: report an empty result with no rank.
+            .orElseGet(() -> toResult(session, new StudentStanding(0, student.getId(), student.getName(), 0, 0, 0, 0.0), totalQuestions));
     }
 
-    @Transactional(readOnly = true)
     public TeacherSessionResultsResponse teacherResults(UUID sessionId) {
         QuizSession session = quizSessionService.ownedSession(sessionId);
-        List<StudentAnswer> answers = studentAnswerRepository.findBySession(session);
-        Map<UUID, User> students = answers.stream().map(StudentAnswer::getStudent).collect(Collectors.toMap(User::getId, Function.identity(), (a, b) -> a));
-        List<QuizResultResponse> results = students.values().stream().map(student -> resultForStudent(session, student)).toList();
+        int totalQuestions = quizSessionService.questionCount(session);
+        // One leaderboard computation for the whole class, instead of one per student.
+        List<QuizResultResponse> results = leaderboardService
+            .standings(session)
+            .stream()
+            .map(s -> toResult(session, s, totalQuestions))
+            .toList();
         if (results.isEmpty()) {
             return new TeacherSessionResultsResponse(sessionId, 0, 0, 0, 0, results);
         }
@@ -131,33 +134,20 @@ public class AnswerService {
         return new TeacherSessionResultsResponse(sessionId, results.size(), avg, max, min, results);
     }
 
-    private QuizResultResponse resultForStudent(QuizSession session, User student) {
-        List<StudentAnswer> answers = studentAnswerRepository.findBySessionAndStudent(session, student);
-        int correct = (int) answers.stream().filter(a -> Boolean.TRUE.equals(a.getIsCorrect())).count();
-        int totalQuestions = quizSessionService.questionCount(session);
-        int wrong = answers.size() - correct;
-        int score = correct * CORRECT_POINTS;
+    private QuizResultResponse toResult(QuizSession session, StudentStanding standing, int totalQuestions) {
+        int correct = standing.correctAnswers();
         double accuracy = totalQuestions == 0 ? 0 : (correct * 100.0) / totalQuestions;
-        double avgResponse = answers.stream().mapToLong(StudentAnswer::getResponseTime).average().orElse(0.0);
-        LeaderboardResponse leaderboard = leaderboardService.buildLeaderboard(session);
-        int rank = leaderboard
-            .entries()
-            .stream()
-            .filter(e -> e.studentId().equals(student.getId()))
-            .mapToInt(LeaderboardEntryResponse::rank)
-            .findFirst()
-            .orElse(0);
         return new QuizResultResponse(
             session.getId(),
-            student.getId(),
-            student.getName(),
-            score,
-            rank,
+            standing.studentId(),
+            standing.studentName(),
+            standing.score(),
+            standing.rank(),
             totalQuestions,
             correct,
-            wrong,
+            standing.answeredQuestions() - correct,
             accuracy,
-            avgResponse
+            standing.averageResponseTimeMs()
         );
     }
 }

@@ -16,7 +16,6 @@ import com.Project.quizLive.entity.User;
 import com.Project.quizLive.exception.InvalidAnswerException;
 import com.Project.quizLive.repository.ClassroomStudentRepository;
 import com.Project.quizLive.repository.StudentAnswerRepository;
-import jakarta.persistence.EntityManager;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
@@ -25,7 +24,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 @ExtendWith(MockitoExtension.class)
 class AnswerServiceTest {
@@ -46,10 +44,7 @@ class AnswerServiceTest {
     private LeaderboardService leaderboardService;
 
     @Mock
-    private SimpMessagingTemplate messagingTemplate;
-
-    @Mock
-    private EntityManager entityManager;
+    private SessionEventPublisher eventPublisher;
 
     private AnswerService answerService;
 
@@ -61,8 +56,7 @@ class AnswerServiceTest {
             studentAnswerRepository,
             classroomStudentRepository,
             leaderboardService,
-            messagingTemplate,
-            entityManager
+            eventPublisher
         );
     }
 

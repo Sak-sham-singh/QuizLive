@@ -6,6 +6,9 @@ import com.Project.quizLive.exception.AccessDeniedException;
 import com.Project.quizLive.exception.UserNotFoundException;
 import com.Project.quizLive.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
+import com.Project.quizLive.exception.QuizLiveException;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
@@ -18,8 +21,8 @@ public class CurrentUserService {
 
     public User currentUser() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || auth.getName() == null) {
-            throw new AccessDeniedException("Authentication is required");
+        if (auth == null || !auth.isAuthenticated() || auth instanceof AnonymousAuthenticationToken) {
+            throw new QuizLiveException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Authentication is required");
         }
         return userRepository.findByEmail(auth.getName()).orElseThrow(() -> new UserNotFoundException("User not found"));
     }

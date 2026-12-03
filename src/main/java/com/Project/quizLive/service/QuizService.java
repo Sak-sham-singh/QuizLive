@@ -8,15 +8,19 @@ import com.Project.quizLive.entity.Quiz;
 import com.Project.quizLive.entity.QuizQuestion;
 import com.Project.quizLive.entity.QuizStatus;
 import com.Project.quizLive.entity.Role;
+import com.Project.quizLive.entity.SessionStatus;
 import com.Project.quizLive.entity.User;
 import com.Project.quizLive.exception.ClassroomNotFoundException;
+import com.Project.quizLive.exception.InvalidQuizStateException;
 import com.Project.quizLive.exception.QuestionNotFoundException;
 import com.Project.quizLive.exception.QuizNotFoundException;
 import com.Project.quizLive.repository.ClassroomRepository;
 import com.Project.quizLive.repository.QuestionRepository;
 import com.Project.quizLive.repository.QuizQuestionRepository;
 import com.Project.quizLive.repository.QuizRepository;
+import com.Project.quizLive.repository.QuizSessionRepository;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -25,12 +29,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class QuizService {
 
     private final QuizRepository quizRepository;
     private final ClassroomRepository classroomRepository;
     private final QuestionRepository questionRepository;
     private final QuizQuestionRepository quizQuestionRepository;
+    private final QuizSessionRepository quizSessionRepository;
     private final CurrentUserService currentUserService;
     private final ResponseMapper responseMapper;
 
@@ -82,6 +88,9 @@ public class QuizService {
         Quiz quiz = quizRepository
             .findByIdAndTeacher(id, teacher)
             .orElseThrow(() -> new QuizNotFoundException("Quiz not found"));
+        if (quizSessionRepository.existsByQuizAndStatusIn(quiz, SessionStatus.ACTIVE)) {
+            throw new InvalidQuizStateException("Quiz has a session that is not finished and cannot be edited");
+        }
         Classroom classroom = classroomRepository
             .findById(request.classroomId())
             .filter(c -> c.getTeacher().getId().equals(teacher.getId()))
@@ -91,6 +100,8 @@ public class QuizService {
         quiz.setClassroom(classroom);
         quiz.setTimePerQuestion(request.timePerQuestion());
         quizQuestionRepository.deleteByQuiz(quiz);
+        // Hibernate runs inserts before deletes at flush; flush now so re-used orders don't collide.
+        quizQuestionRepository.flush();
         List<QuizQuestion> quizQuestions = buildQuizQuestions(quiz, request.questionIds(), teacher);
         quiz.setStatus(quizQuestions.isEmpty() ? QuizStatus.DRAFT : QuizStatus.READY);
         quizRepository.save(quiz);
@@ -98,6 +109,9 @@ public class QuizService {
     }
 
     private List<QuizQuestion> buildQuizQuestions(Quiz quiz, List<UUID> questionIds, User teacher) {
+        if (new HashSet<>(questionIds).size() != questionIds.size()) {
+            throw new InvalidQuizStateException("A question can only appear once in a quiz");
+        }
         List<QuizQuestion> rows = new ArrayList<>();
         int order = 1;
         for (UUID questionId : questionIds) {

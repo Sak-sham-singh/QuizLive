@@ -11,6 +11,7 @@ import com.Project.quizLive.exception.DuplicateResourceException;
 import com.Project.quizLive.exception.QuizLiveException;
 import com.Project.quizLive.repository.UserRepository;
 import com.Project.quizLive.security.JwtService;
+import java.util.Locale;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class AuthService {
 
     private final UserRepository userRepository;
@@ -32,14 +34,15 @@ public class AuthService {
 
     @Transactional
     public AuthResponse registerStudent(RegisterRequest request) {
-        if (userRepository.existsByEmail(request.email())) {
+        String email = normalizeEmail(request.email());
+        if (userRepository.existsByEmail(email)) {
             throw new DuplicateResourceException("Email already exists");
         }
         User user = userRepository.save(
             User
                 .builder()
-                .name(request.name())
-                .email(request.email().toLowerCase())
+                .name(request.name().trim())
+                .email(email)
                 .password(passwordEncoder.encode(request.password()))
                 .role(Role.STUDENT)
                 .build()
@@ -49,9 +52,10 @@ public class AuthService {
     }
 
     public AuthResponse login(LoginRequest request) {
-        authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(request.email(), request.password()));
+        String email = normalizeEmail(request.email());
+        authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(email, request.password()));
         User user = userRepository
-            .findByEmail(request.email())
+            .findByEmail(email)
             .orElseThrow(() -> new QuizLiveException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Invalid credentials"));
         String token = jwtService.generateToken(user.getEmail(), user.getRole());
         return new AuthResponse(token, responseMapper.toUserResponse(user));
@@ -60,14 +64,15 @@ public class AuthService {
     @Transactional
     public UserResponse createTeacher(CreateTeacherRequest request) {
         currentUserService.currentUser(Role.ADMIN);
-        if (userRepository.existsByEmail(request.email())) {
+        String email = normalizeEmail(request.email());
+        if (userRepository.existsByEmail(email)) {
             throw new DuplicateResourceException("Email already exists");
         }
         User user = userRepository.save(
             User
                 .builder()
-                .name(request.name())
-                .email(request.email().toLowerCase())
+                .name(request.name().trim())
+                .email(email)
                 .password(passwordEncoder.encode(request.password()))
                 .role(Role.TEACHER)
                 .build()
@@ -77,5 +82,10 @@ public class AuthService {
 
     public UserResponse me() {
         return responseMapper.toUserResponse(currentUserService.currentUser());
+    }
+
+    /** Emails are stored lowercase; every lookup must use the same form. */
+    public static String normalizeEmail(String email) {
+        return email == null ? null : email.trim().toLowerCase(Locale.ROOT);
     }
 }

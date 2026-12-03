@@ -12,4 +12,5 @@ public interface ClassroomStudentRepository extends JpaRepository<ClassroomStude
     boolean existsByClassroomAndStudent(Classroom classroom, User student);
     List<ClassroomStudent> findByStudent(User student);
     Optional<ClassroomStudent> findByClassroomAndStudent(Classroom classroom, User student);
+    boolean existsByClassroom_IdAndStudent_Id(UUID classroomId, UUID studentId);
 }

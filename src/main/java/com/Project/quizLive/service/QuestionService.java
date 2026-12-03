@@ -4,11 +4,13 @@ import com.Project.quizLive.dto.QuestionRequest;
 import com.Project.quizLive.dto.QuestionResponse;
 import com.Project.quizLive.entity.Question;
 import com.Project.quizLive.entity.Role;
+import com.Project.quizLive.entity.SessionStatus;
 import com.Project.quizLive.entity.User;
 import com.Project.quizLive.exception.InvalidQuizStateException;
 import com.Project.quizLive.exception.QuestionNotFoundException;
 import com.Project.quizLive.repository.QuestionRepository;
 import com.Project.quizLive.repository.QuizQuestionRepository;
+import com.Project.quizLive.repository.QuizSessionRepository;
 import java.util.List;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -17,10 +19,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class QuestionService {
 
     private final QuestionRepository questionRepository;
     private final QuizQuestionRepository quizQuestionRepository;
+    private final QuizSessionRepository quizSessionRepository;
     private final CurrentUserService currentUserService;
     private final ResponseMapper responseMapper;
 
@@ -64,6 +68,9 @@ public class QuestionService {
         Question question = questionRepository
             .findByIdAndCreatedBy(id, teacher)
             .orElseThrow(() -> new QuestionNotFoundException("Question not found"));
+        if (quizSessionRepository.existsSessionUsingQuestion(question, SessionStatus.ACTIVE)) {
+            throw new InvalidQuizStateException("Question is used by a session that is not finished and cannot be edited");
+        }
         question.setText(request.text());
         question.setOptionA(request.optionA());
         question.setOptionB(request.optionB());

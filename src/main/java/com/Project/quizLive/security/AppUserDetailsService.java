@@ -1,7 +1,7 @@
 package com.Project.quizLive.security;
 
-import com.Project.quizLive.exception.UserNotFoundException;
 import com.Project.quizLive.repository.UserRepository;
+import com.Project.quizLive.service.AuthService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -16,9 +16,11 @@ public class AppUserDetailsService implements UserDetailsService {
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
+        // UsernameNotFoundException (not a custom exception) lets Spring Security hide it behind
+        // the generic "bad credentials" response, so login does not reveal which emails exist.
         return userRepository
-            .findByEmail(username)
+            .findByEmail(AuthService.normalizeEmail(username))
             .map(AppUserDetails::new)
-            .orElseThrow(() -> new UserNotFoundException("User not found"));
+            .orElseThrow(() -> new UsernameNotFoundException("User not found"));
     }
 }

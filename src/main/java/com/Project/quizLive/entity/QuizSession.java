@@ -54,4 +54,8 @@ public class QuizSession {
 
     @Column
     private LocalDateTime endedAt;
+
+    /** Time left on the current question when the session was paused; null unless PAUSED. */
+    @Column
+    private Long pausedRemainingMs;
 }

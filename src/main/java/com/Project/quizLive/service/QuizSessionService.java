@@ -6,14 +6,15 @@ import com.Project.quizLive.dto.QuestionStartedEvent;
 import com.Project.quizLive.dto.QuizCompletedEvent;
 import com.Project.quizLive.dto.QuizSessionResponse;
 import com.Project.quizLive.dto.QuizStartedEvent;
+import com.Project.quizLive.dto.SessionTimerEvent;
 import com.Project.quizLive.dto.StudentJoinedEvent;
 import com.Project.quizLive.entity.Classroom;
-import com.Project.quizLive.entity.ClassroomStudent;
 import com.Project.quizLive.entity.Question;
 import com.Project.quizLive.entity.Quiz;
-import com.Project.quizLive.entity.QuizQuestion;
 import com.Project.quizLive.entity.QuizSession;
+import com.Project.quizLive.entity.QuizStatus;
 import com.Project.quizLive.entity.Role;
+import com.Project.quizLive.entity.SessionParticipant;
 import com.Project.quizLive.entity.SessionStatus;
 import com.Project.quizLive.entity.User;
 import com.Project.quizLive.exception.InvalidQuizStateException;
@@ -23,18 +24,21 @@ import com.Project.quizLive.repository.ClassroomStudentRepository;
 import com.Project.quizLive.repository.QuizQuestionRepository;
 import com.Project.quizLive.repository.QuizRepository;
 import com.Project.quizLive.repository.QuizSessionRepository;
+import com.Project.quizLive.repository.SessionParticipantRepository;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
-import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class QuizSessionService {
 
     private static final String CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -44,9 +48,10 @@ public class QuizSessionService {
     private final QuizQuestionRepository quizQuestionRepository;
     private final QuizSessionRepository quizSessionRepository;
     private final ClassroomStudentRepository classroomStudentRepository;
+    private final SessionParticipantRepository sessionParticipantRepository;
     private final CurrentUserService currentUserService;
     private final LeaderboardService leaderboardService;
-    private final SimpMessagingTemplate messagingTemplate;
+    private final SessionEventPublisher eventPublisher;
     private final SecureRandom secureRandom = new SecureRandom();
 
     @Transactional
@@ -55,6 +60,9 @@ public class QuizSessionService {
         Quiz quiz = quizRepository
             .findByIdAndTeacher(quizId, teacher)
             .orElseThrow(() -> new QuizNotFoundException("Quiz not found"));
+        if (quiz.getStatus() != QuizStatus.READY) {
+            throw new InvalidQuizStateException("Quiz has no questions and cannot be run");
+        }
         QuizSession session = quizSessionRepository.save(
             QuizSession
                 .builder()
@@ -73,12 +81,14 @@ public class QuizSessionService {
         if (session.getStatus() != SessionStatus.WAITING) {
             throw new InvalidQuizStateException("Only WAITING session can be started");
         }
+        LocalDateTime now = LocalDateTime.now();
         session.setStatus(SessionStatus.LIVE);
-        session.setStartedAt(LocalDateTime.now());
+        session.setStartedAt(now);
         session.setCurrentQuestionIndex(0);
-        session.setCurrentQuestionStartedAt(LocalDateTime.now());
+        session.setCurrentQuestionStartedAt(now);
+        session.setPausedRemainingMs(null);
         quizSessionRepository.save(session);
-        publish("/state", new QuizStartedEvent("QUIZ_STARTED", session.getId(), session.getStartedAt()), session.getId());
+        publish(session, "/state", new QuizStartedEvent("QUIZ_STARTED", session.getId(), session.getStartedAt()));
         publishQuestionStarted(session);
         return toResponse(session);
     }
@@ -89,8 +99,12 @@ public class QuizSessionService {
         if (session.getStatus() != SessionStatus.LIVE) {
             throw new InvalidQuizStateException("Only LIVE session can be paused");
         }
+        LocalDateTime now = LocalDateTime.now();
+        long remainingMs = Math.max(0, Duration.between(now, currentDeadline(session)).toMillis());
         session.setStatus(SessionStatus.PAUSED);
+        session.setPausedRemainingMs(remainingMs);
         quizSessionRepository.save(session);
+        publish(session, "/state", new SessionTimerEvent("QUIZ_PAUSED", session.getId(), now, remainingMs));
         return toResponse(session);
     }
 
@@ -100,9 +114,17 @@ public class QuizSessionService {
         if (session.getStatus() != SessionStatus.PAUSED) {
             throw new InvalidQuizStateException("Only PAUSED session can be resumed");
         }
+        long totalMs = questionTimeMs(session);
+        long remainingMs = session.getPausedRemainingMs() == null
+            ? totalMs
+            : Math.min(totalMs, session.getPausedRemainingMs());
+        // Shift the start back by the time already used, so the deadline is now + remaining and
+        // response times only count time the question was actually open.
+        session.setCurrentQuestionStartedAt(LocalDateTime.now().minus(Duration.ofMillis(totalMs - remainingMs)));
         session.setStatus(SessionStatus.LIVE);
-        session.setCurrentQuestionStartedAt(LocalDateTime.now());
+        session.setPausedRemainingMs(null);
         quizSessionRepository.save(session);
+        publish(session, "/state", new SessionTimerEvent("QUIZ_RESUMED", session.getId(), LocalDateTime.now(), remainingMs));
         publishQuestionStarted(session);
         return toResponse(session);
     }
@@ -114,20 +136,11 @@ public class QuizSessionService {
             throw new InvalidQuizStateException("Only LIVE session can move to next question");
         }
         Question currentQuestion = getCurrentQuestion(session);
-        publish("/state", new QuestionEndedEvent("QUESTION_ENDED", session.getId(), currentQuestion.getId(), LocalDateTime.now()), session.getId());
+        publish(session, "/state", new QuestionEndedEvent("QUESTION_ENDED", session.getId(), currentQuestion.getId(), LocalDateTime.now()));
 
         int nextIndex = session.getCurrentQuestionIndex() + 1;
-        int total = quizQuestionRepository.findByQuizOrderByQuestionOrderAsc(session.getQuiz()).size();
-        if (nextIndex >= total) {
-            session.setStatus(SessionStatus.COMPLETED);
-            session.setEndedAt(LocalDateTime.now());
-            quizSessionRepository.save(session);
-            publish(
-                "/state",
-                new QuizCompletedEvent("QUIZ_COMPLETED", session.getId(), session.getEndedAt(), leaderboardService.buildLeaderboard(session)),
-                session.getId()
-            );
-            return toResponse(session);
+        if (nextIndex >= questionCount(session)) {
+            return complete(session);
         }
         session.setCurrentQuestionIndex(nextIndex);
         session.setCurrentQuestionStartedAt(LocalDateTime.now());
@@ -142,15 +155,7 @@ public class QuizSessionService {
         if (session.getStatus() != SessionStatus.LIVE && session.getStatus() != SessionStatus.PAUSED) {
             throw new InvalidQuizStateException("Only LIVE or PAUSED sessions can be ended");
         }
-        session.setStatus(SessionStatus.COMPLETED);
-        session.setEndedAt(LocalDateTime.now());
-        quizSessionRepository.save(session);
-        publish(
-            "/state",
-            new QuizCompletedEvent("QUIZ_COMPLETED", session.getId(), session.getEndedAt(), leaderboardService.buildLeaderboard(session)),
-            session.getId()
-        );
-        return toResponse(session);
+        return complete(session);
     }
 
     @Transactional
@@ -159,23 +164,39 @@ public class QuizSessionService {
         QuizSession session = quizSessionRepository
             .findByJoinCode(request.joinCode().trim().toUpperCase())
             .orElseThrow(() -> new QuizSessionNotFoundException("Session not found"));
+        if (session.getStatus() == SessionStatus.COMPLETED) {
+            throw new InvalidQuizStateException("Session has already ended");
+        }
         Classroom classroom = session.getQuiz().getClassroom();
-        ClassroomStudent membership = classroomStudentRepository
+        classroomStudentRepository
             .findByClassroomAndStudent(classroom, student)
             .orElseThrow(() -> new InvalidQuizStateException("Student is not enrolled in the session classroom"));
-        publish(
-            "/state",
-            new StudentJoinedEvent("STUDENT_JOINED", session.getId(), student.getId(), student.getName(), membership.getJoinedAt()),
-            session.getId()
-        );
+
+        Optional<SessionParticipant> existing = sessionParticipantRepository.findBySessionAndStudent(session, student);
+        if (existing.isEmpty()) {
+            SessionParticipant participant = sessionParticipantRepository.save(
+                SessionParticipant.builder().session(session).student(student).build()
+            );
+            publish(
+                session,
+                "/state",
+                new StudentJoinedEvent("STUDENT_JOINED", session.getId(), student.getId(), student.getName(), participant.getJoinedAt())
+            );
+        }
         return toResponse(session);
+    }
+
+    /** Records that a student took part, for students who answer without calling join first. */
+    @Transactional
+    public void ensureParticipant(QuizSession session, User student) {
+        if (sessionParticipantRepository.findBySessionAndStudent(session, student).isEmpty()) {
+            sessionParticipantRepository.save(SessionParticipant.builder().session(session).student(student).build());
+        }
     }
 
     public QuizSessionResponse studentSession(UUID sessionId) {
         User student = currentUserService.currentUser(Role.STUDENT);
-        QuizSession session = quizSessionRepository
-            .findById(sessionId)
-            .orElseThrow(() -> new QuizSessionNotFoundException("Session not found"));
+        QuizSession session = getById(sessionId);
         classroomStudentRepository
             .findByClassroomAndStudent(session.getQuiz().getClassroom(), student)
             .orElseThrow(() -> new InvalidQuizStateException("Student is not enrolled in the session classroom"));
@@ -194,15 +215,36 @@ public class QuizSessionService {
     }
 
     public Question getCurrentQuestion(QuizSession session) {
-        List<QuizQuestion> questions = quizQuestionRepository.findByQuizOrderByQuestionOrderAsc(session.getQuiz());
-        if (session.getCurrentQuestionIndex() < 0 || session.getCurrentQuestionIndex() >= questions.size()) {
-            throw new InvalidQuizStateException("Current question index is invalid");
-        }
-        return questions.get(session.getCurrentQuestionIndex()).getQuestion();
+        // Question orders are stored as 1..n, so the current index maps directly to an order.
+        return quizQuestionRepository
+            .findByQuizAndQuestionOrder(session.getQuiz(), session.getCurrentQuestionIndex() + 1)
+            .orElseThrow(() -> new InvalidQuizStateException("Current question index is invalid"))
+            .getQuestion();
     }
 
     public int questionCount(QuizSession session) {
-        return quizQuestionRepository.findByQuizOrderByQuestionOrderAsc(session.getQuiz()).size();
+        return (int) quizQuestionRepository.countByQuiz(session.getQuiz());
+    }
+
+    private QuizSessionResponse complete(QuizSession session) {
+        session.setStatus(SessionStatus.COMPLETED);
+        session.setEndedAt(LocalDateTime.now());
+        session.setPausedRemainingMs(null);
+        quizSessionRepository.save(session);
+        publish(
+            session,
+            "/state",
+            new QuizCompletedEvent("QUIZ_COMPLETED", session.getId(), session.getEndedAt(), leaderboardService.buildLeaderboard(session))
+        );
+        return toResponse(session);
+    }
+
+    private LocalDateTime currentDeadline(QuizSession session) {
+        return session.getCurrentQuestionStartedAt().plus(Duration.ofMillis(questionTimeMs(session)));
+    }
+
+    private long questionTimeMs(QuizSession session) {
+        return session.getQuiz().getTimePerQuestion() * 1000L;
     }
 
     private String generateJoinCode() {
@@ -219,8 +261,11 @@ public class QuizSessionService {
 
     private void publishQuestionStarted(QuizSession session) {
         Question question = getCurrentQuestion(session);
-        LocalDateTime startedAt = session.getCurrentQuestionStartedAt();
-        LocalDateTime deadline = startedAt.plusSeconds(session.getQuiz().getTimePerQuestion());
+        Map<String, String> options = new LinkedHashMap<>();
+        options.put("A", question.getOptionA());
+        options.put("B", question.getOptionB());
+        options.put("C", question.getOptionC());
+        options.put("D", question.getOptionD());
         QuestionStartedEvent event = new QuestionStartedEvent(
             "QUESTION_STARTED",
             session.getId(),
@@ -228,15 +273,15 @@ public class QuizSessionService {
             questionCount(session),
             question.getId(),
             question.getText(),
-            Map.of("A", question.getOptionA(), "B", question.getOptionB(), "C", question.getOptionC(), "D", question.getOptionD()),
-            startedAt,
-            deadline
+            options,
+            session.getCurrentQuestionStartedAt(),
+            currentDeadline(session)
         );
-        publish("/questions", event, session.getId());
+        publish(session, "/questions", event);
     }
 
-    private void publish(String suffix, Object payload, UUID sessionId) {
-        messagingTemplate.convertAndSend("/topic/sessions/" + sessionId + suffix, payload);
+    private void publish(QuizSession session, String suffix, Object payload) {
+        eventPublisher.publish(session.getId(), suffix, payload);
     }
 
     private QuizSessionResponse toResponse(QuizSession session) {
